@@ -14,6 +14,7 @@
 #include "lab_shell.h"
 #include "scan.h"
 #include "ulwatch.h"
+#include "cores3_lcd.h"
 #include "sdr_os.h"
 
 #define SCAN_CORE 1
@@ -58,6 +59,24 @@ static void calibrate(void)
 	(void)esp_sdr_set_freq_corr_ppb(ppb);
 }
 
+/* The last scan's cells on the CoreS3 screen: frequency, band, PCI, signal; no operator, area or cell identity. */
+static void show_cells(void)
+{
+	if (!lcd_ready()) return;
+	lcd_fill(0, 0, LCD_W, LCD_H, LCD_BLACK);
+	lcd_text(4, 4, "ANTENNES 4G", 3, LCD_CYAN, LCD_BLACK);
+	char l[64];
+	snprintf(l, sizeof(l), "%d cellule(s) entendue(s)", g_n < 0 ? 0 : g_n);
+	lcd_text(4, 32, l, 1, LCD_GREY, LCD_BLACK);
+	lcd_text(4, 48, "  MHz  bande PCI   dB  SNR", 2, LCD_WHITE, LCD_BLACK);
+	for (int i = 0; i < g_n && i < 9; i++) {
+		const struct cell *c = &g_cells[i];
+		snprintf(l, sizeof(l), "%4ld.%ld B%-2d %3d %5.0f %3.0f", (long)(c->khz / 1000), (long)(c->khz % 1000 / 100),
+			 c->band, c->pci, c->signal_db, c->snr_db);
+		lcd_text(4, 68 + i * 19, l, 2, c->snr_db >= 6 ? LCD_GREEN : LCD_YELLOW, LCD_BLACK);
+	}
+}
+
 /* scan | scan <band> | scan <from MHz> <to MHz> */
 static void cmd_scan(char **w, int n)
 {
@@ -82,8 +101,14 @@ static void cmd_scan(char **w, int n)
 		}
 		ranges = (const int32_t (*)[2])r, count = 1;
 	}
+	if (lcd_ready()) {
+		lcd_fill(0, 0, LCD_W, LCD_H, LCD_BLACK);
+		lcd_text(4, 4, "ANTENNES 4G", 3, LCD_CYAN, LCD_BLACK);
+		lcd_text(4, 40, "scan en cours (quelques minutes)...", 1, LCD_GREY, LCD_BLACK);
+	}
 	g_n = scan_run(ranges, count, g_stored ? 3 : CS_SHIFTS_WIDE, g_cells, SCAN_CELLS_MAX);
 	scan_print(g_cells, g_n);
+	show_cells();
 	calibrate();
 }
 
@@ -109,6 +134,7 @@ static bool run(char **w, int n)
 	else if (!strcmp(w[0], "xtal")) cmd_xtal(w, n);
 	else if (!strcmp(w[0], "tune") && (n == 3 || n == 4))
 		ulwatch_tune(atoi(w[1]), atoi(w[2]), n == 4 ? atoi(w[3]) : 5);
+	else if (!strcmp(w[0], "watch") && n <= 2) ulwatch_watch(n == 2 ? atoi(w[1]) : 0);
 	else if (!strcmp(w[0], "power") && (n == 2 || n == 3))
 		ulwatch_power(atoi(w[1]), n == 3 ? atoi(w[2]) : 30);
 	else if (!strcmp(w[0], "selftest")) scan_selftest();
@@ -146,7 +172,12 @@ static void scan_task(void *arg)
 	if (rc == 0) rc = scan_init();
 	if (rc != 0) P("cell_scan: start failed (%d)\n", rc);
 	else P("cell_scan: ready; crystal %ld ppb (%s). Commands: scan [band | from to], lock <MHz> [PCI], xtal [clear], "
-	       "selftest, diag <MHz>, tune <from> <to> [step], power <MHz> [s]\n", (long)ppb, g_stored ? "stored" : "not measured yet");
+	       "selftest, diag <MHz>, tune <from> <to> [step], power <MHz> [s], watch [s]\n", (long)ppb, g_stored ? "stored" : "not measured yet");
+	/* CoreS3 screen (Ops-Devices): when there is one, the board watches the uplinks by itself until a key. */
+	if (lcd_init() == 0 && rc == 0) {
+		P("cell_scan: CoreS3 screen found; watching the uplinks until a key (then the console)\n");
+		ulwatch_watch(0);
+	}
 	static const struct lab_shell shell = {build_stamp, no_sim, sim_none, sim_clear, run};
 	lab_shell_run(&shell);
 }
