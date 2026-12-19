@@ -147,7 +147,7 @@ static const struct { uint8_t band; uint16_t mhz; } g_centers[] = {
 	{7, 2507}, {7, 2522}, {7, 2537}, {7, 2552}, {7, 2567},	/* band 7 uplink, 2500-2570 MHz */
 };
 #define UW_NC ((int)(sizeof(g_centers) / sizeof(g_centers[0])))
-enum { UW_WATCH_CAPS = 8, UW_ALERT_DB = 15, UW_BAR_Y = 52, UW_BAR_H = 140 };
+enum { UW_WATCH_CAPS = 8, UW_ALERT_DB = 15, UW_BAR_Y = 62, UW_BAR_H = 128 };
 
 static void watch_frame(void)
 {
@@ -156,7 +156,7 @@ static void watch_frame(void)
 	lcd_text(4, 4, "ECOUTE 4G", 3, LCD_CYAN, LCD_BLACK);
 	lcd_text(178, 4, "reception", 2, LCD_GREY, LCD_BLACK);
 	lcd_text(178, 22, "seule", 2, LCD_GREY, LCD_BLACK);
-	lcd_text(4, 32, "voie montante: telephone -> antenne", 1, LCD_GREY, LCD_BLACK);
+	lcd_text(4, 40, "voie montante: telephone -> antenne", 1, LCD_GREY, LCD_BLACK);
 	const int bw = LCD_W / UW_NC;
 	for (int i = 0; i < UW_NC; i++) {
 		char l[12];
