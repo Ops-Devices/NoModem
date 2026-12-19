@@ -13,6 +13,7 @@
 #include "board_xtal.h"
 #include "lab_shell.h"
 #include "scan.h"
+#include "ulwatch.h"
 #include "sdr_os.h"
 
 #define SCAN_CORE 1
@@ -106,6 +107,10 @@ static bool run(char **w, int n)
 	else if (!strcmp(w[0], "lock") && (n == 2 || n == 3))
 		scan_lock(mhz_to_khz(w[1]), n == 3 ? atoi(w[2]) : -1, g_stored ? 3 : CS_SHIFTS_WIDE);
 	else if (!strcmp(w[0], "xtal")) cmd_xtal(w, n);
+	else if (!strcmp(w[0], "tune") && (n == 3 || n == 4))
+		ulwatch_tune(atoi(w[1]), atoi(w[2]), n == 4 ? atoi(w[3]) : 5);
+	else if (!strcmp(w[0], "power") && (n == 2 || n == 3))
+		ulwatch_power(atoi(w[1]), n == 3 ? atoi(w[2]) : 30);
 	else if (!strcmp(w[0], "selftest")) scan_selftest();
 	else if (!strcmp(w[0], "diag") && n == 2) { /* one raster point, every step printed; the crystal is not stored */
 		const int32_t k = mhz_to_khz(w[1]), r[1][2] = {{k, k}};
@@ -141,7 +146,7 @@ static void scan_task(void *arg)
 	if (rc == 0) rc = scan_init();
 	if (rc != 0) P("cell_scan: start failed (%d)\n", rc);
 	else P("cell_scan: ready; crystal %ld ppb (%s). Commands: scan [band | from to], lock <MHz> [PCI], xtal [clear], "
-	       "selftest, diag <MHz>\n", (long)ppb, g_stored ? "stored" : "not measured yet");
+	       "selftest, diag <MHz>, tune <from> <to> [step], power <MHz> [s]\n", (long)ppb, g_stored ? "stored" : "not measured yet");
 	static const struct lab_shell shell = {build_stamp, no_sim, sim_none, sim_clear, run};
 	lab_shell_run(&shell);
 }
