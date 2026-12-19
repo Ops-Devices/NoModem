@@ -176,6 +176,7 @@ static void scan_task(void *arg)
 	/* CoreS3 screen (Ops-Devices): when there is one, the board watches the uplinks by itself until a key. */
 	if (lcd_init() == 0 && rc == 0) {
 		P("cell_scan: CoreS3 screen found; watching the uplinks until a key (then the console)\n");
+		(void)esp_sdr_rx_set_gain(60);	/* more gain than the scanner: hears emitters further away */
 		ulwatch_watch(0);
 	}
 	static const struct lab_shell shell = {build_stamp, no_sim, sim_none, sim_clear, run};

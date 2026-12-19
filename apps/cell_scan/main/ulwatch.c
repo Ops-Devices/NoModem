@@ -206,19 +206,40 @@ static void watch_bar(int i, float excess_db, int bursts, int kind)
 	lcd_text(x + w / 2 - 6, UW_BAR_Y - 10, n, 1, bursts ? LCD_YELLOW : LCD_DARK, LCD_BLACK);
 }
 
-static void watch_status(int alert_band, float worst, int round)
+/* Distinct 4G emitters over the last UW_SEEN_S seconds. The uplink carries no identity we can read, so this counts
+ * sources, not devices: frequencies with bursts of LTE signature, a run of neighbouring frequencies at about the
+ * same level (one wide transmission) counting once. Two phones on the same frequency count once; one phone that
+ * hops counts again until its old frequency ages out. */
+enum { UW_SEEN_S = 120, UW_SAME_DB = 6 };
+
+static int count_emitters(const int64_t *seen_us, const float *level, int64_t now)
+{
+	int n = 0;
+	for (int i = 0; i < UW_NC; i++) {
+		const bool on = seen_us[i] && now - seen_us[i] < (int64_t)UW_SEEN_S * 1000000;
+		if (!on) continue;
+		const bool prev_on = i > 0 && g_centers[i - 1].band == g_centers[i].band && seen_us[i - 1] &&
+				     now - seen_us[i - 1] < (int64_t)UW_SEEN_S * 1000000;
+		if (!prev_on || fabsf(level[i] - level[i - 1]) > UW_SAME_DB) n++;
+	}
+	return n;
+}
+
+static void watch_status(int alert_band, float worst, int emitters)
 {
 	if (!lcd_ready()) return;
 	char s[40];
-	if (alert_band) snprintf(s, sizeof(s), "EMETTEUR PROCHE B%d +%.0fdB", alert_band, worst);
-	else snprintf(s, sizeof(s), "CALME  (tour %d)", round);
+	if (alert_band) snprintf(s, sizeof(s), "4G:%d  PROCHE B%d +%.0fdB", emitters, alert_band, worst);
+	else if (emitters) snprintf(s, sizeof(s), "4G: %d emetteur%s / 2 min", emitters, emitters > 1 ? "s" : "");
+	else snprintf(s, sizeof(s), "CALME: aucun 4G / 2 min");
 	lcd_fill(0, LCD_H - 20, LCD_W, 20, alert_band ? LCD_RED : LCD_BLACK);
 	lcd_text(4, LCD_H - 18, s, 2, alert_band ? LCD_WHITE : LCD_GREEN, alert_band ? LCD_RED : LCD_BLACK);
 }
 
 void ulwatch_watch(int seconds)
 {
-	static float base[UW_NC];
+	static float base[UW_NC], level[UW_NC];
+	static int64_t seen_us[UW_NC];
 	static bool have[UW_NC];
 	esp_sdr_fofs_khz = 0;
 	const uint32_t was = esp_sdr_get_freq();
@@ -263,13 +284,16 @@ void ulwatch_watch(int seconds)
 			 * images near 2500 MHz) do not count as 4G: 1 = LTE seen, 2 = bursts but not LTE */
 			const int kind = !bursts ? 0 : lte_caps ? 1 : 2;
 			watch_bar(i, excess, bursts, kind);
+			if (kind == 1) seen_us[i] = esp_timer_get_time(), level[i] = db[n - 1];
 			if (kind != 2 && excess >= UW_ALERT_DB && excess > worst) worst = excess, alert_band = g_centers[i].band;
 			P("JSON {\"round\":%d,\"band\":%u,\"mhz\":%u,\"base_dbfs\":%.1f,\"peak_dbfs\":%.1f,\"excess_db\":%.1f,"
 			  "\"bursts\":%d,\"captures\":%d,\"clipped\":%d,\"cp_lte\":%.3f,\"cp_wifi\":%.3f,\"cp_ctl\":%.3f,\"lte_caps\":%d,\"kind\":%d}\n",
 			  round, g_centers[i].band, g_centers[i].mhz, base[i], db[n - 1], excess, bursts, n, clipped, c_lte, c_wifi,
 			  c_ctl, lte_caps, kind);
 		}
-		watch_status(alert_band, worst, round);
+		const int emitters = count_emitters(seen_us, level, esp_timer_get_time());
+		watch_status(alert_band, worst, emitters);
+		P("JSON {\"round\":%d,\"emitters_2min\":%d}\n", round, emitters);
 	}
 	(void)esp_sdr_set_freq(was);
 	P("watch: stopped\n");

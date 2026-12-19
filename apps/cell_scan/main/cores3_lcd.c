@@ -41,40 +41,73 @@ static void cmd(uint8_t c, const uint8_t *d, size_t n)
 	send(true, d, n);
 }
 
-static void backlight(void)
+#define AW_ADDR 0x58
+
+static i2c_master_dev_handle_t dev(i2c_master_bus_handle_t bus, uint8_t addr)
+{
+	i2c_device_config_t dc = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = addr, .scl_speed_hz = 400000};
+	i2c_master_dev_handle_t h = NULL;
+	return i2c_master_bus_add_device(bus, &dc, &h) == ESP_OK ? h : NULL;
+}
+
+static void wr(i2c_master_dev_handle_t h, uint8_t reg, uint8_t v)
+{
+	const uint8_t b[2] = {reg, v};
+	if (h) (void)i2c_master_transmit(h, b, 2, 100);
+}
+
+static uint8_t rd(i2c_master_dev_handle_t h, uint8_t reg)
+{
+	uint8_t v = 0;
+	if (h) (void)i2c_master_transmit_receive(h, &reg, 1, &v, 1, 100);
+	return v;
+}
+
+/* Power and reset as M5GFX does for the CoreS3 (pmic_ops.hpp, cores3_vbus_off_power_on), then the backlight
+ * (DLDO1) and a hardware reset of the panel through the AW9523 (P1_1). */
+static void board_power(void)
 {
 	i2c_master_bus_config_t bc = {.i2c_port = 1, .sda_io_num = PIN_SDA, .scl_io_num = PIN_SCL,
 				      .clk_source = I2C_CLK_SRC_DEFAULT, .glitch_ignore_cnt = 7,
 				      .flags.enable_internal_pullup = true};
 	i2c_master_bus_handle_t bus;
 	if (i2c_new_master_bus(&bc, &bus) != ESP_OK) return;
-	i2c_device_config_t dc = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = AXP_ADDR,
-				  .scl_speed_hz = 400000};
-	i2c_master_dev_handle_t axp;
-	if (i2c_master_bus_add_device(bus, &dc, &axp) == ESP_OK) {
-		uint8_t reg = 0x90, v = 0;
-		if (i2c_master_transmit_receive(axp, &reg, 1, &v, 1, 100) == ESP_OK) {
-			const uint8_t on[2] = {0x90, (uint8_t)(v | 0x80)};	/* DLDO1 (backlight) on */
-			const uint8_t level[2] = {0x99, 26};			/* about 80 % */
-			(void)i2c_master_transmit(axp, level, 2, 100);
-			(void)i2c_master_transmit(axp, on, 2, 100);
-		}
-		(void)i2c_master_bus_rm_device(axp);
-	}
+	i2c_master_dev_handle_t axp = dev(bus, AXP_ADDR), aw = dev(bus, AW_ADDR);
+	wr(axp, 0x23, rd(axp, 0x23) & (uint8_t)~0x1F);
+	wr(aw, 0x02, rd(aw, 0x02) | 0x05);
+	wr(aw, 0x03, rd(aw, 0x03) | 0x03);
+	wr(aw, 0x04, 0x18);
+	wr(aw, 0x05, 0x0C);
+	wr(aw, 0x11, 0x10);
+	wr(aw, 0x12, 0xFF);
+	wr(aw, 0x13, 0xFF);
+	wr(axp, 0x94, 28);
+	wr(axp, 0x95, 28);
+	wr(axp, 0x99, 26);		/* backlight about 80 % */
+	wr(axp, 0x90, 0x3F | 0x80);	/* ALDO1-4, BLDO1-2 and DLDO1 (backlight) on */
+	wr(aw, 0x03, rd(aw, 0x03) & (uint8_t)~0x02);	/* LCD reset low */
+	sdr_sleep_ms(20);
+	wr(aw, 0x03, rd(aw, 0x03) | 0x02);		/* and high */
+	sdr_sleep_ms(120);
+	ESP_LOGI("cores3_lcd", "AXP 0x90=%02x 0x99=%02x, AW9523 out1=%02x cfg1=%02x", rd(axp, 0x90), rd(axp, 0x99),
+		 rd(aw, 0x03), rd(aw, 0x05));
+	if (axp) (void)i2c_master_bus_rm_device(axp);
+	if (aw) (void)i2c_master_bus_rm_device(aw);
 	(void)i2c_del_master_bus(bus);
 }
 
 int lcd_init(void)
 {
-	gpio_config_t io = {.pin_bit_mask = 1ULL << PIN_DC, .mode = GPIO_MODE_OUTPUT};
+	gpio_config_t io = {.pin_bit_mask = (1ULL << PIN_DC) | (1ULL << 4), .mode = GPIO_MODE_OUTPUT};
 	if (gpio_config(&io) != ESP_OK) return -1;
+	gpio_set_level(4, 1);	/* the SD card's CS (shared bus) stays off */
 	spi_bus_config_t bus = {.mosi_io_num = PIN_MOSI, .miso_io_num = -1, .sclk_io_num = PIN_SCLK,
 				.quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = sizeof(g_line)};
 	if (spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO) != ESP_OK) return -1;
 	spi_device_interface_config_t dev = {.clock_speed_hz = 40 * 1000 * 1000, .mode = 0, .spics_io_num = PIN_CS,
 					     .queue_size = 1, .flags = SPI_DEVICE_HALFDUPLEX | SPI_DEVICE_3WIRE};
 	if (spi_bus_add_device(SPI2_HOST, &dev, &g_spi) != ESP_OK) return -1;
-	backlight();
+	board_power();
 	cmd(0x01, NULL, 0);	/* software reset */
 	sdr_sleep_ms(120);
 	cmd(0x11, NULL, 0);	/* sleep out */
