@@ -149,14 +149,14 @@ static const struct { uint8_t band; uint16_t mhz; } g_centers[] = {
 #define UW_NC ((int)(sizeof(g_centers) / sizeof(g_centers[0])))
 enum { UW_WATCH_CAPS = 8, UW_ALERT_DB = 15, UW_BAR_Y = 62, UW_BAR_H = 128 };
 
-static void watch_frame(void)
+static void watch_frame(const char *title)
 {
 	if (!lcd_ready()) return;
 	lcd_fill(0, 0, LCD_W, LCD_H, LCD_BLACK);
 	lcd_text(4, 4, "ECOUTE 4G", 3, LCD_CYAN, LCD_BLACK);
 	lcd_text(178, 4, "reception", 2, LCD_GREY, LCD_BLACK);
 	lcd_text(178, 22, "seule", 2, LCD_GREY, LCD_BLACK);
-	lcd_text(4, 40, "voie montante: telephone -> antenne", 1, LCD_GREY, LCD_BLACK);
+	lcd_text(4, 40, title ? title : "voie montante: telephone -> antenne", 1, LCD_GREY, LCD_BLACK);
 	const int bw = LCD_W / UW_NC;
 	for (int i = 0; i < UW_NC; i++) {
 		char l[12];
@@ -236,14 +236,22 @@ static void watch_status(int alert_band, float worst, int emitters)
 	lcd_text(4, LCD_H - 18, s, 2, alert_band ? LCD_WHITE : LCD_GREEN, alert_band ? LCD_RED : LCD_BLACK);
 }
 
-void ulwatch_watch(int seconds)
+void ulwatch_watch(int seconds) { ulwatch_watch_stats(seconds, NULL, NULL); }
+
+void ulwatch_watch_stats(int seconds, struct uw_stats *st, const char *title)
 {
 	static float base[UW_NC], level[UW_NC];
 	static int64_t seen_us[UW_NC];
 	static bool have[UW_NC];
 	esp_sdr_fofs_khz = 0;
 	const uint32_t was = esp_sdr_get_freq();
-	watch_frame();
+	watch_frame(title);
+	if (st) {
+		memset(st, 0, sizeof(*st));
+		st->nf = UW_NC < UW_MAX_F ? UW_NC : UW_MAX_F;
+		for (int i = 0; i < st->nf; i++) st->band[i] = g_centers[i].band, st->mhz[i] = g_centers[i].mhz;
+	}
+	const int64_t t_start = esp_timer_get_time();
 	P("watch: bands 1 and 7 uplink, %d frequencies, %d captures of 1 ms each a round; any key stops\n", UW_NC,
 	  UW_WATCH_CAPS);
 	while (sdr_console_getc() >= 0) {
@@ -284,6 +292,11 @@ void ulwatch_watch(int seconds)
 			 * images near 2500 MHz) do not count as 4G: 1 = LTE seen, 2 = bursts but not LTE */
 			const int kind = !bursts ? 0 : lte_caps ? 1 : 2;
 			watch_bar(i, excess, bursts, kind);
+			if (st && i < st->nf) {
+				if (kind != 2 && excess > st->excess_max[i]) st->excess_max[i] = excess;
+				st->lte[i] += (uint16_t)lte_caps;
+				if (kind == 2) st->other[i] += (uint16_t)bursts;
+			}
 			if (kind == 1) seen_us[i] = esp_timer_get_time(), level[i] = db[n - 1];
 			if (kind != 2 && excess >= UW_ALERT_DB && excess > worst) worst = excess, alert_band = g_centers[i].band;
 			P("JSON {\"round\":%d,\"band\":%u,\"mhz\":%u,\"base_dbfs\":%.1f,\"peak_dbfs\":%.1f,\"excess_db\":%.1f,"
@@ -293,6 +306,20 @@ void ulwatch_watch(int seconds)
 		}
 		const int emitters = count_emitters(seen_us, level, esp_timer_get_time());
 		watch_status(alert_band, worst, emitters);
+		if (st) {
+			if (st->rounds < UW_MAX_ROUNDS) st->per_round[st->rounds] = (uint8_t)emitters;
+			st->rounds++;
+			st->alerts += alert_band != 0;
+			st->emitters = emitters;
+			if (emitters > st->emitters_max) st->emitters_max = emitters;
+			st->elapsed_us = esp_timer_get_time() - t_start;
+		}
+		if (title && seconds > 0 && lcd_ready()) {
+			char c[32];
+			const int left = (int)((t_end - esp_timer_get_time()) / 1000000);
+			snprintf(c, sizeof(c), "retour dans %2d s", left > 0 ? left : 0);
+			lcd_text(LCD_W - 16 * 6 - 4, 40, c, 1, LCD_YELLOW, LCD_BLACK);
+		}
 		P("JSON {\"round\":%d,\"emitters_2min\":%d}\n", round, emitters);
 	}
 	(void)esp_sdr_set_freq(was);

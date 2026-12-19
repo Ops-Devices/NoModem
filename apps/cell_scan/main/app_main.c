@@ -15,6 +15,7 @@
 #include "scan.h"
 #include "ulwatch.h"
 #include "cores3_lcd.h"
+#include "cube_relay.h"
 #include "sdr_os.h"
 
 #define SCAN_CORE 1
@@ -174,7 +175,10 @@ static void scan_task(void *arg)
 	else P("cell_scan: ready; crystal %ld ppb (%s). Commands: scan [band | from to], lock <MHz> [PCI], xtal [clear], "
 	       "selftest, diag <MHz>, tune <from> <to> [step], power <MHz> [s], watch [s]\n", (long)ppb, g_stored ? "stored" : "not measured yet");
 	/* CoreS3 screen (Ops-Devices): when there is one, the board watches the uplinks by itself until a key. */
-	if (lcd_init() == 0 && rc == 0) {
+	const int lcd = lcd_init();
+	/* Lent by an Ops-Devices Cube (cube_relay.c): listen as asked, hand the result back, restart into the Cube. */
+	(void)cube_relay_run(rc);
+	if (lcd == 0 && rc == 0) {
 		P("cell_scan: CoreS3 screen found; watching the uplinks until a key (then the console)\n");
 		(void)esp_sdr_rx_set_gain(60);	/* more gain than the scanner: hears emitters further away */
 		ulwatch_watch(0);
